@@ -143,3 +143,61 @@ def test_handoff(mock_openai_client: MockOpenAIClient):
     assert response.agent == agent2
     assert response.messages[-1]["role"] == "assistant"
     assert response.messages[-1]["content"] == DEFAULT_RESPONSE_CONTENT
+
+
+def test_parallel_tool_calls_apply_handoff_within_same_queue():
+    refund_policy_mock = Mock()
+
+    def transfer_to_refund_specialist():
+        return refund_agent
+
+    def check_refund_policy(order_id):
+        refund_policy_mock(order_id=order_id)
+        return "Refund policy allows this order."
+
+    triage_agent = Agent(
+        name="Triage",
+        functions=[transfer_to_refund_specialist],
+    )
+    refund_agent = Agent(
+        name="Refund Specialist",
+        functions=[check_refund_policy],
+    )
+
+    mock_openai_client = MockOpenAIClient()
+    mock_openai_client.set_sequential_responses(
+        [
+            create_mock_response(
+                message={"role": "assistant", "content": ""},
+                function_calls=[
+                    {"name": "transfer_to_refund_specialist", "args": {}},
+                    {
+                        "name": "check_refund_policy",
+                        "args": {"order_id": "ORD-9"},
+                    },
+                ],
+            ),
+            create_mock_response(
+                {"role": "assistant", "content": "Refund specialist handled it."}
+            ),
+        ]
+    )
+
+    client = Swarm(client=mock_openai_client)
+    response = client.run(
+        agent=triage_agent,
+        messages=[{"role": "user", "content": "Please refund ORD-9"}],
+    )
+
+    refund_policy_mock.assert_called_once_with(order_id="ORD-9")
+    assert response.agent == refund_agent
+    tool_messages = [
+        message for message in response.messages if message["role"] == "tool"
+    ]
+    assert any(
+        message["tool_name"] == "check_refund_policy"
+        and "Refund policy allows" in message["content"]
+        for message in tool_messages
+    )
+    assert not any("Tool check_refund_policy not found" in message["content"]
+                   for message in tool_messages)

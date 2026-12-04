@@ -133,6 +133,9 @@ At its core, Swarm's `client.run()` implements the following loop:
 | **max_turns**         | `int`   | The maximum number of conversational turns allowed                                                                                                     | `float("inf")` |
 | **model_override**    | `str`   | An optional string to override the model being used by an Agent                                                                                        | `None`         |
 | **execute_tools**     | `bool`  | If `False`, interrupt execution and immediately returns `tool_calls` message when an Agent tries to call a function                                    | `True`         |
+| **checkpoint_store**  | `CheckpointStore`, `str`, or `Path` | Persistent stub store or directory for resumable runs; use with a stable `run_id`. | `None` |
+| **run_id**            | `str`   | Stable identity for one ticket/run used to load and lock its stub.                                                                                    | `None`         |
+| **agents**            | `List[Agent]` or `dict[str, Agent]` | Agent registry used after restart to resolve an agent reached by handoff.                                                                             | `None`         |
 | **stream**            | `bool`  | If `True`, enables streaming responses                                                                                                                 | `False`        |
 | **debug**             | `bool`  | If `True`, enables debug logging                                                                                                                       | `False`        |
 
@@ -145,6 +148,28 @@ Once `client.run()` is finished (after potentially multiple calls to agents and 
 | **messages**          | `List`  | A list of message objects generated during the conversation. Very similar to [Chat Completions `messages`](https://platform.openai.com/docs/api-reference/chat/create#chat-create-messages), but with a `sender` field indicating which `Agent` the message originated from. |
 | **agent**             | `Agent` | The last agent to handle a message.                                                                                                                                                                                                                                          |
 | **context_variables** | `dict`  | The same as the input variables, plus any changes.                                                                                                                                                                                                                           |
+
+#### Durable Resumes
+
+`client.run()` is still in-memory by default. Pass a `checkpoint_store` and a stable `run_id` to persist a run stub after every durable step. Each stub contains a monotonic `generation`, the ordered completed tool-call IDs, their result messages/receipts, the current history and context variables, the active agent name, and the call that was in progress when the process stopped.
+
+```python
+from swarm import Swarm, Agent
+from swarm.checkpoint import FileCheckpointStore
+
+store = FileCheckpointStore("./ticket-stubs")
+response = client.run(
+    agent=triage_agent,
+    messages=messages,
+    checkpoint_store=store,
+    run_id="ticket-123",
+    agents=[triage_agent, refund_agent],
+)
+```
+
+After a process restart, create a new `FileCheckpointStore` for the same directory and call `run()` with the same `run_id`. Completed calls are restored from their receipts and skipped in order; the interrupted call is retried. A completed `run_id` returns its stored `Response` without calling the model or tools again, and the store lock makes duplicate triggers defer to the first execution.
+
+Agent functions are not serialized. If a handoff changed the active agent before the restart, pass every possible specialist in `agents` as a list or `{agent_name: agent}` mapping so the stub's active agent name can be resolved. The same tool queue also applies a handoff immediately: later calls in one model response use the newly active agent's function list.
 
 ## Agents
 
